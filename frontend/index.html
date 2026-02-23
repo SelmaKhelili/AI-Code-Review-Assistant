@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>CodeReview AI</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+    :root{
+      --bg:#1e1e1e;
+      --bg2:#252526;
+      --bg3:#2d2d30;
+      --bg4:#3c3c3c;
+      --surface:#333333;
+      --border:#454545;
+      --border2:#555555;
+      --text:#d4d4d4;
+      --text2:#9d9d9d;
+      --text3:#6a6a6a;
+      --blue:#4fc3f7;
+      --blue2:#569cd6;
+      --green:#4ec9b0;
+      --green2:#6a9955;
+      --yellow:#dcdcaa;
+      --orange:#ce9178;
+      --red:#f44747;
+      --red2:#d16969;
+      --purple:#c586c0;
+      --critical:#f44747;
+      --high:#ff8c00;
+      --medium:#dcdcaa;
+      --low:#4ec9b0;
+      --info:#4fc3f7;
+      --font:'Inter',sans-serif;
+      --mono:'JetBrains Mono',monospace;
+    }
+    html,body,#root{height:100%;width:100%;}
+    body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.5;overflow:hidden;}
+    @keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
+    @keyframes slideIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:translateY(0);}}
+    @keyframes spin{to{transform:rotate(360deg);}}
+    @keyframes pulse{0%,100%{opacity:1;}50%{opacity:0.3;}}
+    @keyframes scanline{0%{top:0;}100%{top:100%;}}
+    ::-webkit-scrollbar{width:8px;height:8px;}
+    ::-webkit-scrollbar-track{background:var(--bg2);}
+    ::-webkit-scrollbar-thumb{background:var(--bg4);border-radius:2px;}
+    ::-webkit-scrollbar-thumb:hover{background:var(--border2);}
+    button,input,textarea{font-family:inherit;}
+    input:focus,textarea:focus,button:focus{outline:none;}
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+const API = "http://localhost:8000";
+
+// ── Severity config ───────────────────────────────────────────
+const SEV = {
+  critical: { color: 'var(--critical)', bg: 'rgba(244,71,71,0.1)', label: '● CRITICAL' },
+  high:     { color: 'var(--high)',     bg: 'rgba(255,140,0,0.1)', label: '● HIGH' },
+  medium:   { color: 'var(--medium)',   bg: 'rgba(220,220,170,0.1)', label: '● MEDIUM' },
+  low:      { color: 'var(--low)',      bg: 'rgba(78,201,176,0.1)', label: '● LOW' },
+  info:     { color: 'var(--info)',     bg: 'rgba(79,195,247,0.1)', label: '● INFO' },
+};
+
+const CAT_COLOR = {
+  bug: 'var(--critical)', security: 'var(--high)', performance: 'var(--medium)',
+  logic: 'var(--high)', style: 'var(--low)', maintainability: 'var(--info)',
+};
+
+const Spinner = ({size=14,color='var(--blue)'}) => (
+  <div style={{width:size,height:size,border:`2px solid var(--border)`,borderTopColor:color,borderRadius:'50%',animation:'spin 0.7s linear infinite',flexShrink:0}}/>
+);
+
+// ── Score Ring ────────────────────────────────────────────────
+function ScoreRing({ score }) {
+  const r = 28, c = 2 * Math.PI * r;
+  const fill = (score / 100) * c;
+  const color = score >= 80 ? 'var(--green)' : score >= 60 ? 'var(--medium)' : score >= 40 ? 'var(--high)' : 'var(--critical)';
+  return (
+    <div style={{position:'relative',width:72,height:72,flexShrink:0}}>
+      <svg width="72" height="72" style={{transform:'rotate(-90deg)'}}>
+        <circle cx="36" cy="36" r={r} fill="none" stroke="var(--bg4)" strokeWidth="5"/>
+        <circle cx="36" cy="36" r={r} fill="none" stroke={color} strokeWidth="5"
+          strokeDasharray={`${fill} ${c}`} strokeLinecap="round"/>
+      </svg>
+      <div style={{
+        position:'absolute',inset:0,display:'flex',flexDirection:'column',
+        alignItems:'center',justifyContent:'center',
+      }}>
+        <div style={{fontSize:18,fontWeight:700,fontFamily:'var(--mono)',color,lineHeight:1}}>{score}</div>
+        <div style={{fontSize:9,color:'var(--text3)',marginTop:1}}>/ 100</div>
+      </div>
+    </div>
+  );
+}
+
+// ── Code Block ────────────────────────────────────────────────
+function CodeBlock({ code, lang, maxHeight=200 }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <div style={{position:'relative',borderRadius:4,overflow:'hidden',border:'1px solid var(--border)'}}>
+      <div style={{
+        background:'var(--bg)',padding:'4px 10px',
+        display:'flex',justifyContent:'space-between',alignItems:'center',
+        borderBottom:'1px solid var(--border)',
+      }}>
+        <span style={{fontSize:10,color:'var(--text3)',fontFamily:'var(--mono)'}}>{lang || 'code'}</span>
+        <button onClick={copy} style={{
+          background:'none',border:'none',color: copied ? 'var(--green)' : 'var(--text3)',
+          cursor:'pointer',fontSize:10,fontFamily:'var(--mono)',padding:'2px 6px',
+          borderRadius:3,transition:'color 0.2s',
+        }}>{copied ? '✓ copied' : 'copy'}</button>
+      </div>
+      <pre style={{
+        background:'var(--bg)',padding:'10px',overflowX:'auto',overflowY:'auto',
+        maxHeight,fontSize:12,fontFamily:'var(--mono)',lineHeight:1.6,
+        color:'var(--text)',margin:0,
+      }}>{code}</pre>
+    </div>
+  );
+}
+
+// ── Issue Card ────────────────────────────────────────────────
+function IssueCard({ issue, index }) {
+  const [open, setOpen] = useState(index < 2);
+  const sev = SEV[issue.severity] || SEV.info;
+  const catColor = CAT_COLOR[issue.category] || 'var(--text2)';
+
+  return (
+    <div style={{
+      border:`1px solid var(--border)`,borderRadius:6,
+      overflow:'hidden',animation:'slideIn 0.2s ease',
+      borderLeft:`3px solid ${sev.color}`,
+    }}>
+      {/* Header */}
+      <div onClick={() => setOpen(!open)} style={{
+        padding:'10px 14px',cursor:'pointer',
+        background: open ? 'var(--bg3)' : 'var(--bg2)',
+        display:'flex',alignItems:'center',gap:10,
+        transition:'background 0.15s',
+      }}
+        onMouseEnter={e=>{ if(!open) e.currentTarget.style.background='var(--bg3)'; }}
+        onMouseLeave={e=>{ if(!open) e.currentTarget.style.background='var(--bg2)'; }}
+      >
+        <span style={{fontSize:10,fontFamily:'var(--mono)',fontWeight:700,color:sev.color,minWidth:80}}>
+          {sev.label}
+        </span>
+        <span style={{
+          fontSize:9,fontFamily:'var(--mono)',padding:'1px 6px',borderRadius:3,
+          background: catColor + '22', color: catColor, textTransform:'uppercase',
+        }}>{issue.category}</span>
+        {issue.line && (
+          <span style={{fontSize:10,color:'var(--text3)',fontFamily:'var(--mono)'}}>
+            L{issue.line}
+          </span>
+        )}
+        <span style={{flex:1,fontSize:12,fontWeight:500,color:'var(--text)'}}>{issue.title}</span>
+        <span style={{color:'var(--text3)',fontSize:11}}>{open ? '▾' : '▸'}</span>
+      </div>
+
+      {/* Body */}
+      {open && (
+        <div style={{padding:'12px 14px',background:'var(--bg2)',display:'flex',flexDirection:'column',gap:10,borderTop:'1px solid var(--border)'}}>
+          <p style={{fontSize:12,color:'var(--text2)',lineHeight:1.6}}>{issue.description}</p>
+          <div style={{padding:'8px 10px',background:'var(--bg3)',borderRadius:4,borderLeft:`2px solid var(--green)`}}>
+            <div style={{fontSize:10,color:'var(--green)',fontFamily:'var(--mono)',marginBottom:4}}>FIX</div>
+            <p style={{fontSize:12,color:'var(--text)',lineHeight:1.6}}>{issue.fix}</p>
+          </div>
+          {issue.fixed_code && (
+            <CodeBlock code={issue.fixed_code} lang="fixed"/>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Chat Panel ────────────────────────────────────────────────
+function ChatPanel({ code, review }) {
+  const [messages, setMessages] = useState([{
+    role: 'assistant',
+    content: `Review complete! I found **${review.issues?.length || 0} issues** with a score of **${review.score}/100**. Ask me anything about the code or the review.`,
+  }]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const bottomRef = useRef(null);
+
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
+
+  const send = async () => {
+    const q = input.trim();
+    if (!q || loading) return;
+    setInput('');
+    setLoading(true);
+    setMessages(prev => [...prev, { role: 'user', content: q }]);
+    const msgId = Date.now();
+    setMessages(prev => [...prev, { id: msgId, role: 'assistant', content: '', streaming: true }]);
+
+    try {
+      const res = await fetch(`${API}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code, review,
+          history: messages.slice(-6).map(m => ({ role: m.role, content: m.content })),
+          question: q,
+        }),
+      });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const evt = JSON.parse(line.slice(6));
+            if (evt.type === 'token') {
+              setMessages(prev => prev.map(m => m.id === msgId ? { ...m, content: m.content + evt.text } : m));
+            } else if (evt.type === 'done') {
+              setMessages(prev => prev.map(m => m.id === msgId ? { ...m, streaming: false } : m));
+            }
+          } catch {}
+        }
+      }
+    } catch {
+      setMessages(prev => prev.map(m => m.id === msgId ? { ...m, content: 'Connection error.', streaming: false } : m));
+    }
+    setLoading(false);
+  };
+
+  const QUICK = ['Explain the worst issue', 'Show me the full fixed code', 'Is there a security risk?', 'How do I improve performance?'];
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',height:'100%',background:'var(--bg2)'}}>
+      {/* Header */}
+      <div style={{padding:'10px 14px',borderBottom:'1px solid var(--border)',flexShrink:0,background:'var(--bg3)'}}>
+        <div style={{fontSize:11,fontFamily:'var(--mono)',color:'var(--blue)',letterSpacing:'0.05em'}}>// AI REVIEWER CHAT</div>
+      </div>
+
+      {/* Messages */}
+      <div style={{flex:1,overflowY:'auto',padding:'12px',display:'flex',flexDirection:'column',gap:10}}>
+        {messages.map((msg, i) => (
+          <div key={i} style={{animation:'slideIn 0.2s ease',alignSelf: msg.role==='user'?'flex-end':'flex-start',maxWidth:'92%'}}>
+            {msg.role === 'user' ? (
+              <div style={{background:'var(--blue2)',color:'white',padding:'7px 11px',borderRadius:'10px 10px 3px 10px',fontSize:12,lineHeight:1.5}}>
+                {msg.content}
+              </div>
+            ) : (
+              <div style={{
+                background:'var(--bg3)',border:'1px solid var(--border)',
+                padding:'9px 11px',borderRadius:'3px 10px 10px 10px',
+                fontSize:12,lineHeight:1.7,color:'var(--text)',whiteSpace:'pre-wrap',
+                fontFamily: msg.content.includes('```') ? 'inherit' : 'inherit',
+              }}>
+                {msg.content}
+                {msg.streaming && <span style={{display:'inline-block',width:6,height:13,background:'var(--blue)',marginLeft:2,verticalAlign:'text-bottom',animation:'pulse 1s ease infinite'}}/>}
+              </div>
+            )}
+          </div>
+        ))}
+        <div ref={bottomRef}/>
+      </div>
+
+      {/* Quick prompts */}
+      <div style={{padding:'6px 12px',borderTop:'1px solid var(--border)',display:'flex',flexWrap:'wrap',gap:4}}>
+        {QUICK.map(p => (
+          <button key={p} onClick={() => setInput(p)} style={{
+            background:'none',border:'1px solid var(--border)',color:'var(--text3)',
+            padding:'2px 8px',borderRadius:3,fontSize:10,cursor:'pointer',
+            fontFamily:'var(--mono)',transition:'all 0.15s',
+          }}
+            onMouseEnter={e=>{e.currentTarget.style.borderColor='var(--blue)';e.currentTarget.style.color='var(--blue)';}}
+            onMouseLeave={e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.color='var(--text3)';}}
+          >{p}</button>
+        ))}
+      </div>
+
+      {/* Input */}
+      <div style={{padding:'8px 12px',borderTop:'1px solid var(--border)',flexShrink:0}}>
+        <div style={{display:'flex',gap:6}}>
+          <input value={input} onChange={e=>setInput(e.target.value)}
+            onKeyDown={e=>e.key==='Enter'&&send()} disabled={loading}
+            placeholder="Ask about the code or review..."
+            style={{flex:1,background:'var(--bg)',border:'1px solid var(--border)',borderRadius:4,padding:'7px 10px',color:'var(--text)',fontSize:12,transition:'border-color 0.15s'}}
+            onFocus={e=>e.target.style.borderColor='var(--blue)'}
+            onBlur={e=>e.target.style.borderColor='var(--border)'}
+          />
+          <button onClick={send} disabled={loading||!input.trim()} style={{
+            background:input.trim()?'var(--blue2)':'var(--bg3)',border:'none',color:'white',
+            padding:'7px 12px',borderRadius:4,cursor:input.trim()?'pointer':'default',fontSize:13,transition:'all 0.15s',
+          }}>↑</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Review Results ────────────────────────────────────────────
+function ReviewResults({ result }) {
+  const [tab, setTab] = useState('issues');
+  const issues = result.issues || [];
+  const bySeverity = ['critical','high','medium','low','info']
+    .map(s => ({ sev: s, items: issues.filter(i => i.severity === s) }))
+    .filter(g => g.items.length > 0);
+
+  const isLargeFile = result.original_code?.length > 5000 || result.original_code?.split('\n').length > 150;
+  const tabs = [
+    { id: 'issues', label: `Issues (${issues.length})` },
+    ...(!isLargeFile ? [{ id: 'fixed', label: 'Fixed Code' }] : []),
+    { id: 'chat', label: '// Chat' },
+  ];
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',height:'100%',animation:'fadeIn 0.3s ease'}}>
+      {/* Summary bar */}
+      <div style={{
+        padding:'14px 20px',borderBottom:'1px solid var(--border)',
+        background:'var(--bg2)',display:'flex',alignItems:'center',gap:20,flexShrink:0,flexWrap:'wrap',
+      }}>
+        <ScoreRing score={result.score}/>
+        <div style={{flex:1,minWidth:200}}>
+          <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:4}}>
+            <span style={{fontSize:11,fontFamily:'var(--mono)',color:'var(--blue)'}}>
+              {result.language || 'Code'} Review
+            </span>
+            {['critical','high','medium','low'].map(s => {
+              const cnt = issues.filter(i=>i.severity===s).length;
+              if (!cnt) return null;
+              return (
+                <span key={s} style={{
+                  fontSize:10,fontFamily:'var(--mono)',fontWeight:700,
+                  color:SEV[s].color,padding:'1px 6px',borderRadius:3,
+                  background:SEV[s].bg,
+                }}>{cnt} {s}</span>
+              );
+            })}
+          </div>
+          <p style={{fontSize:12,color:'var(--text2)',lineHeight:1.5}}>{result.summary}</p>
+          {result.positives?.length > 0 && (
+            <div style={{marginTop:6,display:'flex',flexWrap:'wrap',gap:4}}>
+              {result.positives.map((p,i) => (
+                <span key={i} style={{fontSize:10,color:'var(--green2)',background:'rgba(106,153,85,0.1)',padding:'1px 6px',borderRadius:3}}>
+                  ✓ {p}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div style={{display:'flex',borderBottom:'1px solid var(--border)',background:'var(--bg2)',flexShrink:0}}>
+        {tabs.map(t => (
+          <button key={t.id} onClick={()=>setTab(t.id)} style={{
+            padding:'8px 16px',border:'none',cursor:'pointer',
+            fontSize:12,fontFamily: t.id==='chat' ? 'var(--mono)' : 'var(--font)',
+            background:'none',transition:'all 0.15s',
+            color: tab===t.id ? 'var(--text)' : 'var(--text3)',
+            borderBottom: tab===t.id ? '2px solid var(--blue)' : '2px solid transparent',
+          }}>{t.label}</button>
+        ))}
+      </div>
+
+      {/* Tab content */}
+      <div style={{flex:1,overflow:'hidden'}}>
+        {tab === 'issues' && (
+          <div style={{height:'100%',overflowY:'auto',padding:'16px'}}>
+            {isLargeFile && (
+              <div style={{
+                padding:'10px 12px',marginBottom:10,borderRadius:4,
+                background:'rgba(220,220,170,0.06)',border:'1px solid rgba(220,220,170,0.2)',
+                fontSize:11,color:'var(--medium)',fontFamily:'var(--mono)',
+              }}>
+                ⚠ File too large for full fixed code — apply individual fixes from each issue card above.
+              </div>
+            )}
+            {issues.length === 0 ? (
+              <div style={{textAlign:'center',padding:'40px',color:'var(--green)'}}>
+                <div style={{fontSize:32,marginBottom:8}}>✓</div>
+                <div style={{fontFamily:'var(--mono)',fontSize:14}}>No issues found — clean code!</div>
+              </div>
+            ) : (
+              <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                {bySeverity.map(({sev, items}) => (
+                  <div key={sev}>
+                    <div style={{fontSize:10,color:SEV[sev].color,fontFamily:'var(--mono)',letterSpacing:'0.1em',marginBottom:6,marginTop:4}}>
+                      — {sev.toUpperCase()} ({items.length})
+                    </div>
+                    <div style={{display:'flex',flexDirection:'column',gap:6}}>
+                      {items.map((issue, i) => <IssueCard key={issue.id||i} issue={issue} index={i}/>)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'fixed' && !isLargeFile && (
+          <div style={{height:'100%',overflowY:'auto',padding:'16px'}}>
+            <div style={{marginBottom:8,fontSize:11,color:'var(--text3)',fontFamily:'var(--mono)'}}>
+              // Complete corrected version
+            </div>
+            <CodeBlock code={result.fixed_code || result.original_code} lang={result.language} maxHeight={9999}/>
+          </div>
+        )}
+
+        {tab === 'chat' && (
+          <div style={{height:'100%'}}>
+            <ChatPanel code={result.original_code} review={result}/>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Upload/Paste Panel ────────────────────────────────────────
+function InputPanel({ onResult }) {
+  const [code, setCode] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const fileRef = useRef(null);
+
+  const SAMPLE = `import sqlite3
+import hashlib
+
+def get_user(username, password):
+    conn = sqlite3.connect('users.db')
+    cursor = conn.cursor()
+    
+    # Get user from database
+    query = "SELECT * FROM users WHERE username = '" + username + "'"
+    cursor.execute(query)
+    user = cursor.fetchone()
+    
+    if user:
+        if password == user[2]:  # Check password
+            return user
+    
+    conn.close()
+    return None
+
+def store_data(data):
+    with open('/tmp/data.txt', 'w') as f:
+        f.write(str(data))
+    print("Stored: " + data)`;
+
+  const submit = async (codeText, file) => {
+    setLoading(true);
+    setError('');
+    try {
+      const fd = new FormData();
+      if (file) fd.append('file', file);
+      else fd.append('code', codeText);
+
+      const res = await fetch(`${API}/review`, { method: 'POST', body: fd });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || 'Review failed');
+      }
+      const result = await res.json();
+      onResult(result);
+    } catch (e) {
+      setError(e.message);
+    }
+    setLoading(false);
+  };
+
+  const handleFile = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => setCode(e.target.result);
+    reader.readAsText(file);
+    submit(null, file);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files[0];
+    if (file) handleFile(file);
+  };
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',height:'100%',background:'var(--bg)'}}>
+      {/* Header */}
+      <div style={{
+        padding:'16px 20px',borderBottom:'1px solid var(--border)',
+        background:'var(--bg2)',flexShrink:0,
+      }}>
+        <div style={{display:'flex',alignItems:'center',gap:10}}>
+          <div style={{display:'flex',gap:6}}>
+            {['#f44747','#dcdcaa','#4ec9b0'].map(c=>(
+              <div key={c} style={{width:11,height:11,borderRadius:'50%',background:c}}/>
+            ))}
+          </div>
+          <div style={{fontSize:12,color:'var(--text3)',fontFamily:'var(--mono)',flex:1,textAlign:'center'}}>
+            CodeReview<span style={{color:'var(--blue)'}}>AI</span> — paste or upload your code
+          </div>
+        </div>
+      </div>
+
+      {/* Editor area */}
+      <div style={{flex:1,display:'flex',flexDirection:'column',overflow:'hidden'}}>
+        {/* Line numbers + textarea */}
+        <div style={{flex:1,display:'flex',overflow:'hidden',position:'relative'}}
+          onDragOver={e=>{e.preventDefault();setDragOver(true);}}
+          onDragLeave={()=>setDragOver(false)}
+          onDrop={handleDrop}
+        >
+          {/* Drop overlay */}
+          {dragOver && (
+            <div style={{
+              position:'absolute',inset:0,background:'rgba(79,195,247,0.05)',
+              border:'2px dashed var(--blue)',zIndex:10,
+              display:'flex',alignItems:'center',justifyContent:'center',
+              fontSize:16,color:'var(--blue)',fontFamily:'var(--mono)',
+            }}>Drop file to review</div>
+          )}
+
+          {/* Line numbers */}
+          <div style={{
+            width:44,flexShrink:0,background:'var(--bg2)',borderRight:'1px solid var(--border)',
+            padding:'14px 0',overflowY:'hidden',userSelect:'none',
+          }}>
+            {(code || SAMPLE).split('\n').map((_,i) => (
+              <div key={i} style={{
+                padding:'0 8px',textAlign:'right',fontSize:12,
+                color:'var(--text3)',fontFamily:'var(--mono)',lineHeight:'1.6em',
+              }}>{i+1}</div>
+            ))}
+          </div>
+
+          {/* Code editor */}
+          <textarea
+            value={code}
+            onChange={e => setCode(e.target.value)}
+            placeholder={SAMPLE}
+            spellCheck={false}
+            style={{
+              flex:1,background:'var(--bg)',border:'none',resize:'none',
+              padding:'14px',color:'var(--text)',fontSize:12,
+              fontFamily:'var(--mono)',lineHeight:1.6,
+              caretColor:'var(--blue)',
+            }}
+          />
+        </div>
+
+        {/* Bottom bar */}
+        <div style={{
+          padding:'10px 14px',borderTop:'1px solid var(--border)',
+          background:'var(--bg2)',display:'flex',alignItems:'center',gap:10,flexShrink:0,flexWrap:'wrap',
+        }}>
+          {error && (
+            <span style={{fontSize:11,color:'var(--critical)',fontFamily:'var(--mono)',flex:1}}>{error}</span>
+          )}
+          <span style={{fontSize:10,color:'var(--text3)',fontFamily:'var(--mono)',flex:1}}>
+            {code.split('\n').length} lines · {code.length} chars
+          </span>
+
+          <button onClick={()=>fileRef.current?.click()} style={{
+            background:'none',border:'1px solid var(--border)',color:'var(--text2)',
+            padding:'6px 12px',borderRadius:4,cursor:'pointer',fontSize:11,
+            fontFamily:'var(--mono)',transition:'all 0.15s',
+          }}
+            onMouseEnter={e=>{e.currentTarget.style.borderColor='var(--blue2)';e.currentTarget.style.color='var(--blue2)';}}
+            onMouseLeave={e=>{e.currentTarget.style.borderColor='var(--border)';e.currentTarget.style.color='var(--text2)';}}
+          >↑ Upload File</button>
+
+          <button onClick={()=>setCode(SAMPLE)} style={{
+            background:'none',border:'1px solid var(--border)',color:'var(--text3)',
+            padding:'6px 12px',borderRadius:4,cursor:'pointer',fontSize:11,
+            fontFamily:'var(--mono)',transition:'all 0.15s',
+          }}>Load Sample</button>
+
+          <button onClick={()=>submit(code||SAMPLE)} disabled={loading} style={{
+            background: loading ? 'var(--bg4)' : 'var(--blue2)',
+            border:'none',color:'white',padding:'6px 18px',borderRadius:4,
+            cursor:loading?'default':'pointer',fontSize:12,fontWeight:600,
+            display:'flex',alignItems:'center',gap:6,transition:'all 0.15s',
+            opacity: loading ? 0.7 : 1,
+          }}>
+            {loading ? <><Spinner size={12} color="white"/> Analyzing...</> : '▶ Review Code'}
+          </button>
+
+          <input ref={fileRef} type="file" accept=".py,.js,.ts,.jsx,.tsx,.java,.cpp,.c,.cs,.go,.rs,.rb,.php,.swift,.kt,.sql,.sh,.r,.txt" style={{display:'none'}}
+            onChange={e => handleFile(e.target.files[0])}/>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Main App ──────────────────────────────────────────────────
+function App() {
+  const [result, setResult] = useState(null);
+
+  return (
+    <div style={{display:'flex',height:'100vh',background:'var(--bg)',overflow:'hidden'}}>
+      {/* Left — input */}
+      <div style={{
+        width: result ? '45%' : '100%',
+        flexShrink:0,borderRight: result ? '1px solid var(--border)' : 'none',
+        transition:'width 0.3s ease',
+        display:'flex',flexDirection:'column',
+      }}>
+        <InputPanel onResult={setResult}/>
+      </div>
+
+      {/* Right — results */}
+      {result && (
+        <div style={{flex:1,display:'flex',flexDirection:'column',overflow:'hidden',animation:'fadeIn 0.3s ease'}}>
+          <div style={{
+            padding:'6px 14px',borderBottom:'1px solid var(--border)',
+            background:'var(--bg3)',display:'flex',justifyContent:'space-between',alignItems:'center',flexShrink:0,
+          }}>
+            <span style={{fontSize:11,fontFamily:'var(--mono)',color:'var(--text3)'}}>review output</span>
+            <button onClick={()=>setResult(null)} style={{
+              background:'none',border:'none',color:'var(--text3)',cursor:'pointer',
+              fontSize:11,fontFamily:'var(--mono)',padding:'2px 6px',borderRadius:3,
+              transition:'color 0.15s',
+            }}
+              onMouseEnter={e=>e.currentTarget.style.color='var(--critical)'}
+              onMouseLeave={e=>e.currentTarget.style.color='var(--text3)'}
+            >✕ close</button>
+          </div>
+          <div style={{flex:1,overflow:'hidden'}}>
+            <ReviewResults result={result}/>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
